@@ -16,9 +16,12 @@ package controller
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/alibaba/opensandbox/execd/pkg/web/model"
@@ -239,4 +242,107 @@ func TestParseRange(t *testing.T) {
 			require.True(t, reflect.DeepEqual(got, tt.want), "got %+v want %+v", got, tt.want)
 		})
 	}
+}
+
+func TestSetFileOwnership_NumericUID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SetFileOwnership is a no-op on Windows")
+	}
+	tmp := t.TempDir()
+	file := filepath.Join(tmp, "test.txt")
+	require.NoError(t, os.WriteFile(file, []byte("data"), 0o644))
+
+	self := strconv.Itoa(os.Getuid())
+	require.NoError(t, SetFileOwnership(file, self, ""),
+		"numeric uid %s must be accepted without a passwd entry", self)
+
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	stat := info.Sys().(*syscall.Stat_t)
+	require.Equal(t, uint32(os.Getuid()), stat.Uid, "uid must be applied as-is")
+}
+
+func TestSetFileOwnership_NumericGID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SetFileOwnership is a no-op on Windows")
+	}
+	tmp := t.TempDir()
+	file := filepath.Join(tmp, "test.txt")
+	require.NoError(t, os.WriteFile(file, []byte("data"), 0o644))
+
+	self := strconv.Itoa(os.Getgid())
+	require.NoError(t, SetFileOwnership(file, "", self),
+		"numeric gid %s must be accepted without a group entry", self)
+
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	stat := info.Sys().(*syscall.Stat_t)
+	require.Equal(t, uint32(os.Getgid()), stat.Gid, "gid must be applied as-is")
+}
+
+func TestSetFileOwnership_NameStillLooksUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SetFileOwnership is a no-op on Windows")
+	}
+	current, err := user.Current()
+	require.NoError(t, err)
+
+	tmp := t.TempDir()
+	file := filepath.Join(tmp, "test.txt")
+	require.NoError(t, os.WriteFile(file, []byte("data"), 0o644))
+
+	require.NoError(t, SetFileOwnership(file, current.Username, current.Gid),
+		"name owner with numeric group must resolve through the group lookup")
+
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	stat := info.Sys().(*syscall.Stat_t)
+	require.Equal(t, current.Uid, strconv.FormatUint(uint64(stat.Uid), 10),
+		"name lookup must still drive the uid")
+}
+
+func TestSetFileOwnership_MixedOwnerNameGroupNumeric(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SetFileOwnership is a no-op on Windows")
+	}
+	current, err := user.Current()
+	require.NoError(t, err)
+
+	tmp := t.TempDir()
+	file := filepath.Join(tmp, "test.txt")
+	require.NoError(t, os.WriteFile(file, []byte("data"), 0o644))
+
+	require.NoError(t, SetFileOwnership(file, current.Username, strconv.Itoa(os.Getgid())),
+		"mixed owner name + numeric gid must be accepted")
+
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	stat := info.Sys().(*syscall.Stat_t)
+	require.Equal(t, uint32(os.Getgid()), stat.Gid)
+}
+
+func TestSetFileOwnership_NegativeNumericRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SetFileOwnership is a no-op on Windows")
+	}
+	tmp := t.TempDir()
+	file := filepath.Join(tmp, "test.txt")
+	require.NoError(t, os.WriteFile(file, []byte("data"), 0o644))
+
+	err := SetFileOwnership(file, "-5", "")
+	require.Error(t, err, "negative ids must fall back to the lookup error, not chown -5")
+	require.Contains(t, err.Error(), "failed to lookup user")
+}
+
+func TestSetFileOwnership_NonNumericNonNameRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SetFileOwnership is a no-op on Windows")
+	}
+	tmp := t.TempDir()
+	file := filepath.Join(tmp, "test.txt")
+	require.NoError(t, os.WriteFile(file, []byte("data"), 0o644))
+
+	err := SetFileOwnership(file, "", "no_such_group_xyz")
+	require.Error(t, err, "a non-numeric non-name group must still fail")
+	require.Contains(t, err.Error(), "failed to lookup group")
 }

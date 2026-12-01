@@ -85,11 +85,19 @@ func SetFileOwnership(absPath string, owner string, group string) error {
 	if owner != "" {
 		userInfo, err := user.Lookup(owner)
 		if err != nil {
-			return fmt.Errorf("failed to lookup user %s: %w", owner, err)
-		}
-		uid, err = strconv.Atoi(userInfo.Uid)
-		if err != nil {
-			return fmt.Errorf("failed to convert uid for user %s: %w", owner, err)
+			// No /etc/passwd entry: accept a numeric uid verbatim. Workloads
+			// commonly run as uids without passwd entries (distroless images,
+			// arbitrary uid ranges), and os.Chown only needs the number.
+			numericUID, atoiErr := strconv.Atoi(owner)
+			if atoiErr != nil || numericUID < 0 {
+				return fmt.Errorf("failed to lookup user %s: %w", owner, err)
+			}
+			uid = numericUID
+		} else {
+			uid, err = strconv.Atoi(userInfo.Uid)
+			if err != nil {
+				return fmt.Errorf("failed to convert uid for user %s: %w", owner, err)
+			}
 		}
 	}
 
@@ -97,11 +105,17 @@ func SetFileOwnership(absPath string, owner string, group string) error {
 	if group != "" {
 		groupInfo, err := user.LookupGroup(group)
 		if err != nil {
-			return fmt.Errorf("failed to lookup group %s: %w", group, err)
-		}
-		gid, err = strconv.Atoi(groupInfo.Gid)
-		if err != nil {
-			return fmt.Errorf("failed to convert gid for group %s: %w", group, err)
+			// Same numeric fallback as the owner path above.
+			numericGID, atoiErr := strconv.Atoi(group)
+			if atoiErr != nil || numericGID < 0 {
+				return fmt.Errorf("failed to lookup group %s: %w", group, err)
+			}
+			gid = numericGID
+		} else {
+			gid, err = strconv.Atoi(groupInfo.Gid)
+			if err != nil {
+				return fmt.Errorf("failed to convert gid for group %s: %w", group, err)
+			}
 		}
 	}
 
